@@ -35,12 +35,12 @@ local last_model = ""
 local USAGE_MS = 2000
 local TERN = tern.getenv("TERN_EXE") or "/Applications/Tern.app/Contents/MacOS/tern"
 local HOME = tern.getenv("HOME") or ""
-local hovered: number? = nil
+local hovered: string? = nil
 local hover_run = 0 -- goes up with every hover, so an older one's callbacks stop
 local usage: { id: string, cpu: string, memory: string, path: string? }? = nil
 local pids: { [number]: number | false } = {} -- a pane's program; false when it has none
 
-local function set_marked(tab: number, on: boolean)
+local function set_marked(tab: string | number, on: boolean)
 	local key = tostring(tab)
 	if (marked[key] == true) == on then
 		return
@@ -289,6 +289,35 @@ local function fold_section(_cx, _tab, group: string)
 	tern.kv.set("section", section)
 end
 
+local function panes_in(panes, tab_id: number)
+	local list = {}
+	for _, p in panes do
+		if p.tab == tab_id then
+			table.insert(list, p)
+		end
+	end
+	return list
+end
+
+-- The pane a tab itself is: its left/top leaf in the split tree, not tab.pane,
+-- which is the focused pane. A split chat in front must not take the tab's row.
+local function primary_pane(cx, tab, list)
+	local ok, layout = pcall(function()
+		return cx.session:layout(tab.id)
+	end)
+	local node = if ok and type(layout) == "table" then layout.root else nil
+	while type(node) == "table" and node.pane == nil do
+		node = node[1] or node[2]
+	end
+	local id = if type(node) == "table" then node.pane else nil
+	for _, p in list do
+		if p.pane == id then
+			return p
+		end
+	end
+	return if #list > 0 then list[1] else nil
+end
+
 local function build(cx)
 	local agent: { [number]: string } = {}
 	local asleep: { [number]: boolean } = {}
@@ -302,22 +331,25 @@ local function build(cx)
 
 	local panes = cx.session:panes()
 	read_drafts(cx, panes)
-	local info: { [number]: { alert: boolean, state: string, running: boolean, draft: boolean } } = {}
+
+	-- Per split: its own state, unread mark and draft, so it can have its own row.
+	local function pane_info(p)
+		local state = agent[p.pane]
+		local program = p.at_prompt == false and p.exited == nil
+		return {
+			alert = p.alert == true,
+			draft = drafts[tostring(p.pane)] == true,
+			running = p.running ~= nil or program,
+			state = if state == "waiting_input" then "waiting"
+				elseif state == "working" or p.busy then "working" else "",
+		}
+	end
+
+	local by_tab: { [number]: { any } } = {}
 	for _, p in panes do
 		if p.tab then
-			local t = info[p.tab] or { alert = false, state = "", running = false, draft = false }
-			info[p.tab] = t
-			t.draft = t.draft or drafts[tostring(p.pane)] == true
-			t.alert = t.alert or p.alert == true
-			-- Like Tern, closing asks unless it is an idle shell or an idle chat.
-			local program = p.at_prompt == false and p.exited == nil
-			t.running = t.running or p.running ~= nil or program
-			local state = agent[p.pane]
-			if state == "waiting_input" then
-				t.state = "waiting"
-			elseif (state == "working" or p.busy) and t.state == "" then
-				t.state = "working"
-			end
+			by_tab[p.tab] = by_tab[p.tab] or {}
+			table.insert(by_tab[p.tab], p)
 		end
 	end
 
@@ -333,8 +365,15 @@ local function build(cx)
 	local focused = cx.session:focused()
 	local front, front_tab = nil, nil
 	for _, tab in cx.session:tabs() do
-		if tab.pane == focused then
-			front, front_tab = chat_of(tab, panes), tab
+		for _, p in by_tab[tab.id] or {} do
+			if p.pane == focused then
+				front_tab = tab
+				front = if p.kind == "agent" then p else chat_of(tab, panes)
+				break
+			end
+		end
+		if front_tab then
+			break
 		end
 	end
 	links.update(chats, if front and settings.drawer then front.pane else nil, refresh)
@@ -354,28 +393,79 @@ local function build(cx)
 	for _, tab in tabs do
 		local group = by_id[tab.session]
 		if group then
-			local t = info[tab.id] or { alert = false, state = "", running = false, draft = false }
-			local chat = chat_of(tab, panes)
-			local prs, tickets = {}, {}
-			if chat then
-				prs, tickets = links.get(chat.pane)
+			local tab_panes = by_tab[tab.id] or {}
+			local primary = primary_pane(cx, tab, tab_panes)
+			local base = nil -- the tab's own pane, if it is an agent chat
+			local extra = {} -- agent chats in splits beside it
+			for _, p in tab_panes do
+				if p.kind == "agent" then
+					if primary and p.pane == primary.pane and not base then
+						base = p
+					else
+						table.insert(extra, p)
+					end
+				end
 			end
-			table.insert(group.tabs, {
-				id = tostring(tab.id),
-				label = label_of(tab),
-				color = tab.color or "",
-				state = t.state,
-				path = short_path(tab.cwd or ""),
-				keys = if group.current and tab.position <= 9 then "⌘" .. tab.position else "",
-				running = t.running or t.state ~= "", -- closing asks first
-				unread = t.alert or marked[tostring(tab.id)] == true,
-				active = tab.pane == focused,
-				draft = t.draft and tab.pane ~= focused, -- not while you are typing it
-				chat = chat ~= nil,
-				asleep = chat ~= nil and asleep[chat.pane] == true,
-				prs = prs,
-				tickets = tickets,
-			})
+			-- Closing asks if anything in the tab is still running.
+			local running = false
+			for _, p in tab_panes do
+				running = running or pane_info(p).running
+			end
+
+			local row = function(chat, info, label, path, keys, active, row_id)
+				local prs, tickets = {}, {}
+				if chat then
+					prs, tickets = links.get(chat.pane)
+				end
+				table.insert(group.tabs, {
+					id = row_id,
+					label = label,
+					color = if row_id == tostring(tab.id) then (tab.color or "") else "",
+					state = info.state,
+					path = path,
+					keys = keys,
+					running = info.running or info.state ~= "", -- closing asks first
+					unread = info.alert or marked[row_id] == true,
+					active = active,
+					draft = info.draft and not active, -- not while you are typing it
+					chat = chat ~= nil,
+					asleep = chat ~= nil and asleep[chat.pane] == true,
+					prs = prs,
+					tickets = tickets,
+				})
+			end
+
+			-- The tab's own row. If its main pane is a chat, that chat is represented here and
+			-- not repeated below. Otherwise it shows the tab's non-chat panes only.
+			local t
+			if base then
+				t = pane_info(base)
+				t.running = running
+			else
+				t = { alert = false, state = "", running = running, draft = false }
+				for _, p in tab_panes do
+					if p.kind ~= "agent" then
+						local pi = pane_info(p)
+						t.alert = t.alert or pi.alert
+						t.draft = t.draft or pi.draft
+						if pi.state == "waiting" then
+							t.state = "waiting"
+						elseif pi.state == "working" and t.state == "" then
+							t.state = "working"
+						end
+					end
+				end
+			end
+			row(base, t, label_of(tab), short_path(if primary and primary.cwd then primary.cwd else tab.cwd or ""),
+				if group.current and tab.position <= 9 then "⌘" .. tab.position else "",
+				if base then base.pane == focused else primary ~= nil and primary.pane == focused, tostring(tab.id))
+
+			-- One row for every other agent chat split into this tab.
+			for _, p in extra do
+				local pi = pane_info(p)
+				local row_id = tostring(tab.id) .. ":" .. tostring(p.pane)
+				row(p, pi, label_of(p), short_path(p.cwd or tab.cwd or ""), "", p.pane == focused, row_id)
+			end
 		end
 	end
 	local back, ahead = trail_step(tabs, -1), trail_step(tabs, 1)
@@ -422,7 +512,7 @@ local function megabytes(bytes: number): string
 end
 
 -- Adds up a tab's programs and everything they started, then again every USAGE_MS.
-local function measure(cx, tab: number, run: number)
+local function measure(cx, tab: number, run: number, row_id: string?)
 	if run ~= hover_run then
 		return
 	end
@@ -440,7 +530,7 @@ local function measure(cx, tab: number, run: number)
 			local ok, info = pcall(tern.json.decode, result.stdout)
 			pids[missing] = if result.status == 0 and ok and type(info.child) == "table" then info.child.pid else false
 			if later then
-				measure(later, tab, run)
+				measure(later, tab, run, row_id)
 			end
 		end)
 		return
@@ -455,7 +545,7 @@ local function measure(cx, tab: number, run: number)
 		-- Set before anything can fail, so one bad listing doesn't end the readings.
 		tern.timer(USAGE_MS, function(again)
 			if again then
-				measure(again, tab, run)
+				measure(again, tab, run, row_id)
 			end
 		end)
 		if not list or not later then
@@ -497,33 +587,34 @@ local function measure(cx, tab: number, run: number)
 				end
 			end
 		end
-		usage = { id = tostring(tab), cpu = string.format("%.1f%%", cpu), memory = megabytes(memory), path = path }
+		usage = { id = row_id or tostring(tab), cpu = string.format("%.1f%%", cpu), memory = megabytes(memory), path = path }
 		refresh(later)
 	end)
 end
 
 -- Measures at once, not after a short tern.timer: those can fire seconds late while
 -- nothing else wakes the window, which left the card without numbers.
-local function hover(cx, tab)
-	hovered = tab.id
+local function hover(cx, tab, row_id)
+	hovered = row_id or tostring(tab.id)
 	hover_run += 1
 	usage = nil
 	links.freshen()
-	measure(cx, tab.id, hover_run)
+	measure(cx, tab.id, hover_run, row_id)
 end
 
-local function unhover(_cx, tab)
-	if hovered == tab.id then
+local function unhover(_cx, tab, row_id)
+	local key = row_id or tostring(tab.id)
+	if hovered == key then
 		hovered = nil
 		hover_run += 1
 		usage = nil
 	end
 end
 
-local function mark_read(cx, tab)
-	set_marked(tab.id, false)
+local function mark_read(cx, tab, row_id, pane_id)
+	set_marked(row_id or tostring(tab.id), false)
 	for _, p in panes_of(cx, tab.id) do
-		if p.alert then
+		if p.alert and (pane_id == nil or p.pane == pane_id) then
 			cx.session:clear_alert(p.pane)
 		end
 	end
@@ -872,10 +963,19 @@ end
 
 -- layout:close ignores session locks and never asks, so check the lock here.
 -- side.luau asks first when something is running.
-local function close_tab(cx, tab)
+local function close_tab(cx, tab, pane_id)
 	local session = find(cx.sessions:list(), tab.session)
 	if session and session.locked then
 		cx:toast("warning", session.name .. " is locked", "Unlock the session to close its tabs")
+		return
+	end
+	if pane_id then
+		for _, p in panes_of(cx, tab.id) do
+			if p.pane == pane_id then
+				cx.layout:close(p.pane)
+				return
+			end
+		end
 		return
 	end
 	for _, p in panes_of(cx, tab.id) do
@@ -959,8 +1059,6 @@ local on_tab = {
 	link = link_tab,
 	["copy-link"] = copy_link,
 	close = close_tab,
-	hover = hover,
-	unhover = unhover,
 	color = function(cx, tab, color)
 		cx.layout:color_tab(tab.id, if color == "none" then nil else color)
 	end,
@@ -1103,15 +1201,48 @@ tern.ui.mount(MOUNT, {
 			refresh(cx)
 			return
 		end
-		local id, arg = string.match(ev.value, "^(%d+)\t?(.*)$")
+		local id, pane_s, arg = string.match(ev.value, "^(%d+):?(%d*)\t?(.*)$")
 		local num = tonumber(id)
+		local pane_id = tonumber(pane_s)
 		if not num then
 			return
 		end
-		if on_tab[ev.ev] then
+		local row_id = if pane_id then id .. ":" .. pane_s else id
+		if ev.ev == "hover" or ev.ev == "unhover" then
 			local tab = find(cx.session:tabs(), num)
 			if tab then
-				on_tab[ev.ev](cx, tab, arg)
+				if ev.ev == "hover" then
+					hover(cx, tab, row_id)
+				else
+					unhover(cx, tab, row_id)
+				end
+			end
+		elseif on_tab[ev.ev] then
+			local tab = find(cx.session:tabs(), num)
+			if tab then
+				if ev.ev == "open" then
+					set_marked(row_id, false)
+					if pane_id then
+						for _, p in cx.session:panes() do
+							if p.pane == pane_id then
+								cx.layout:focus(pane_id)
+								break
+							end
+						end
+					else
+						local panes = cx.session:panes()
+						local primary = primary_pane(cx, tab, panes_in(panes, tab.id))
+						cx.layout:focus(if primary then primary.pane else tab.pane)
+					end
+				elseif ev.ev == "read" then
+					mark_read(cx, tab, row_id, pane_id)
+				elseif ev.ev == "unread" then
+					set_marked(row_id, true)
+				elseif ev.ev == "close" then
+					close_tab(cx, tab, pane_id)
+				else
+					on_tab[ev.ev](cx, tab, arg)
+				end
 			end
 		elseif on_pane[ev.ev] then
 			for _, pane in cx.session:panes() do
@@ -1140,6 +1271,9 @@ tern.on("focus", function(ev, cx)
 		last_tab = ev.tab
 		visit(ev.tab)
 		set_marked(ev.tab, false)
+	end
+	if ev.pane then -- a split chat's row has its own mark
+		set_marked(tostring(ev.tab) .. ":" .. tostring(ev.pane), false)
 	end
 	refresh(cx)
 end)

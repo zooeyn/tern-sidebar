@@ -1,7 +1,7 @@
 schema = 1
 id = "tern-sidebar"
 name = "Chat Sidebar"
-version = "0.21.0"
+version = "0.21.1"
 description = "A sidebar list of every tab with unread states and a right-click Mark as unread."
 window = "window.luau"
 styles = ["frame.css"]

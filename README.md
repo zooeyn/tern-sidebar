@@ -14,6 +14,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - The arrows above the list, or ⌃⌥[ and ⌃⌥], go back and forward through the tabs you were on, like a browser. Closed tabs are skipped. The history starts over when Tern or the plugin restarts.
 - The gear next to them opens the settings: whether a click on a link opens a split or your browser, whether PR links go to Linear's diff instead of GitHub (off at first; the right-click menus still have both), and which groups the drawer has, or none at all. Also in the command palette, as **Sidebar settings**.
 - Click a row to go to its tab, or a session's name to fold it. A session's name stays at the top while you scroll through its tabs, and going to a tab that is out of view scrolls to it. A folded session keeps its dot if something inside is unread.
+- A chat split beside another block in the same tab (the Agent Crossing village, say) gets its own row, with its own name, state and drawer. Clicking it focuses that split. A tab with a single chat still has one row.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
 - Middle-click a tab to close it.

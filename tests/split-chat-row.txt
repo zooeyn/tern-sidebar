@@ -1,0 +1,38 @@
+# The Chat Sidebar gives a plain agent tab one row, and a tab that holds a
+# browser block beside a split agent chat two: the tab's own row and the chat's.
+tabs vertical
+agent-command "printf '\\033[1m✻ Agent\\033[0m ready in %s\\n\\n> ' \"$PWD\"; sleep 600"
+
+# A plain agent tab gets exactly one row, with the tab's name and the chat's state.
+new-blocks agent
+tab new
+tab 1
+tab close
+rename "Solo"
+running "sleep 600"
+wait 1200
+expect-node ".rows > button.row:only-child"
+expect-node "button.row[aria-label='Solo, working']"
+
+# A tab with a browser pane and a split agent pane gets the browser's row and
+# the chat's own row, which shows the chat's title and state.
+new-blocks shell
+tab new
+browser open "http://127.0.0.1:4445/"
+focus left
+close
+block agent
+rename "Village"
+running "sleep 600"
+wait 1200
+expect-node ".rows > button.row:nth-child(3):last-child"
+expect-node "button.row[aria-label='Village']"
+expect-node "button.row[aria-label='sleep 600, working']"
+
+# Clicking the tab row focuses the browser; clicking the chat's row focuses the chat.
+click "button.row[aria-label='Village']"
+expect-node ".tn-pane.on.web"
+expect-node "button.row.active[aria-label='Village']"
+click "button.row[aria-label='sleep 600, working']"
+expect-node ".tn-pane.on.agent"
+expect-node "button.row.active[aria-label='sleep 600, working']"
