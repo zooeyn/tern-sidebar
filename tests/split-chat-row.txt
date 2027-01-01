@@ -45,20 +45,20 @@ expect-node ".tn-pane.on.agent"
 # chat's indented under it.
 new-blocks shell
 tab new
-browser open "http://127.0.0.1:4445/"
+browser open "https://example.com/"
 focus left
 close
 block agent
-rename "Village"
+rename "Example"
 running "sleep 602"
-expect-node "button.row[aria-label='Village']"
+expect-node "button.row[aria-label='Example']"
 expect-node "button.row.splitChild[aria-label='sleep 602, working']"
 
 # Clicking the browser's row focuses the browser; clicking the indented chat's
 # row focuses the chat.
-click "button.row[aria-label='Village']"
+click "button.row[aria-label='Example']"
 expect-node ".tn-pane.on.web"
-expect-node "button.row.active[aria-label='Village']"
+expect-node "button.row.active[aria-label='Example']"
 click "button.row.splitChild[aria-label='sleep 602, working']"
 expect-node ".tn-pane.on.agent"
 expect-node "button.row.splitChild.active[aria-label='sleep 602, working']"
@@ -67,7 +67,7 @@ expect-node "button.row.splitChild.active[aria-label='sleep 602, working']"
 # row, and the other gets its own indented row.
 new-blocks shell
 tab new
-browser open "http://127.0.0.1:4445/"
+browser open "https://example.com/"
 focus left
 close
 block agent
