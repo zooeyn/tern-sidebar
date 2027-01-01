@@ -198,6 +198,10 @@
 .row:hover {
 	background: color-mix(in srgb, var(--t1) 6%, transparent);
 }
+/* A chat split beside a browser tab sits one small step under it. */
+.row.sub {
+	padding-left: 22px;
+}
 .row.active {
 	background: color-mix(in srgb, var(--t1) 11%, transparent);
 	color: var(--t1);

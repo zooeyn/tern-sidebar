@@ -318,6 +318,54 @@ local function primary_pane(cx, tab, list)
 	return if #list > 0 then list[1] else nil
 end
 
+local function tab_label(tab, primary): string
+	if tab.name and tab.name ~= "" then
+		return label_of(tab)
+	end
+	if primary then
+		local label = label_of(primary)
+		if label and label ~= "" then
+			return label
+		end
+	end
+	return label_of(tab) or ""
+end
+
+-- The chat a tab's own row stands for, and the agent chats that get a row of their own.
+-- A chat sharing the tab's label, or split beside a non-browser block (a file or viewer
+-- the chat opened), folds into the tab's row instead of duplicating it.
+local function tab_chats(tab, primary, list)
+	local agents = {}
+	for _, p in list do
+		if p.kind == "agent" then
+			table.insert(agents, p)
+		end
+	end
+	local base = nil
+	if primary and primary.kind == "agent" then
+		base = primary
+	elseif #agents > 0 then
+		if not primary or primary.kind ~= "browser" then
+			base = agents[1]
+		else
+			local top = tab_label(tab, primary)
+			for _, p in agents do
+				if (label_of(p) or "") == top then
+					base = p
+					break
+				end
+			end
+		end
+	end
+	local extra = {}
+	for _, p in agents do
+		if not base or p.pane ~= base.pane then
+			table.insert(extra, p)
+		end
+	end
+	return base, extra
+end
+
 local function build(cx)
 	local agent: { [number]: string } = {}
 	local asleep: { [number]: boolean } = {}
@@ -395,24 +443,15 @@ local function build(cx)
 		if group then
 			local tab_panes = by_tab[tab.id] or {}
 			local primary = primary_pane(cx, tab, tab_panes)
-			local base = nil -- the tab's own pane, if it is an agent chat
-			local extra = {} -- agent chats in splits beside it
-			for _, p in tab_panes do
-				if p.kind == "agent" then
-					if primary and p.pane == primary.pane and not base then
-						base = p
-					else
-						table.insert(extra, p)
-					end
-				end
-			end
+			local base, extra = tab_chats(tab, primary, tab_panes)
+			local folded = base ~= nil and (primary == nil or primary.kind ~= "agent")
 			-- Closing asks if anything in the tab is still running.
 			local running = false
 			for _, p in tab_panes do
 				running = running or pane_info(p).running
 			end
 
-			local row = function(chat, info, label, path, keys, active, row_id)
+			local row = function(chat, info, label, path, keys, active, row_id, sub)
 				local prs, tickets = {}, {}
 				if chat then
 					prs, tickets = links.get(chat.pane)
@@ -432,11 +471,13 @@ local function build(cx)
 					asleep = chat ~= nil and asleep[chat.pane] == true,
 					prs = prs,
 					tickets = tickets,
+					sub = sub == true,
 				})
 			end
 
-			-- The tab's own row. If its main pane is a chat, that chat is represented here and
-			-- not repeated below. Otherwise it shows the tab's non-chat panes only.
+			-- The tab's own row. If its main pane is a chat, or a chat was folded into it,
+			-- that chat is represented here and not repeated below. Otherwise it shows the
+			-- tab's non-chat panes only.
 			local t
 			if base then
 				t = pane_info(base)
@@ -456,7 +497,10 @@ local function build(cx)
 					end
 				end
 			end
-			row(base, t, label_of(tab), short_path(if primary and primary.cwd then primary.cwd else tab.cwd or ""),
+			local label = if base and folded then label_of(base) or "" else tab_label(tab, primary)
+			local path = if base then base.cwd or (primary and primary.cwd) or tab.cwd or ""
+				else (primary and primary.cwd) or tab.cwd or ""
+			row(base, t, label, short_path(path),
 				if group.current and tab.position <= 9 then "⌘" .. tab.position else "",
 				if base then base.pane == focused else primary ~= nil and primary.pane == focused, tostring(tab.id))
 
@@ -464,7 +508,7 @@ local function build(cx)
 			for _, p in extra do
 				local pi = pane_info(p)
 				local row_id = tostring(tab.id) .. ":" .. tostring(p.pane)
-				row(p, pi, label_of(p), short_path(p.cwd or tab.cwd or ""), "", p.pane == focused, row_id)
+				row(p, pi, label_of(p) or "", short_path(p.cwd or tab.cwd or ""), "", p.pane == focused, row_id, true)
 			end
 		end
 	end
@@ -1231,8 +1275,10 @@ tern.ui.mount(MOUNT, {
 						end
 					else
 						local panes = cx.session:panes()
-						local primary = primary_pane(cx, tab, panes_in(panes, tab.id))
-						cx.layout:focus(if primary then primary.pane else tab.pane)
+						local list = panes_in(panes, tab.id)
+						local primary = primary_pane(cx, tab, list)
+						local base = tab_chats(tab, primary, list)
+						cx.layout:focus(if base then base.pane elseif primary then primary.pane else tab.pane)
 					end
 				elseif ev.ev == "read" then
 					mark_read(cx, tab, row_id, pane_id)

@@ -6,6 +6,7 @@ type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean, asleep: boolean,
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
+	sub: boolean?,
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
 type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean?, icon: string? }
@@ -240,6 +241,7 @@ local function fill(ui, model: Model)
 				key,
 				"row" .. dot_classes(t) .. (if t.active then " active" else "")
 					.. (if t.color ~= "" then " tint c-" .. t.color else "")
+					.. (if t.sub then " sub" else "")
 			)
 			ui.text("label:" .. t.id, t.label)
 			local pr, ticket = t.prs[1], t.tickets[1]
