@@ -1,12 +1,14 @@
 -- The panel itself: draws the model from window.luau, one row per tab, and its menus.
 
+local rows = require("rows")
+
 type Pr = { number: number, title: string, url: string, state: string, badge: string, line: string, ticket: string? }
 type Ticket = { id: string, title: string }
 type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean, asleep: boolean,
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
-	sub: boolean?,
+	splitChild: number?, -- the split chat's pane, when this row sits under its tab
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
 type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean?, icon: string? }
@@ -101,7 +103,8 @@ local function fill_tip(ui)
 	ui.text("tip:name", t.label)
 	ui.text("tip:keys", t.keys)
 	ui.classes("tip:keys", if t.keys == "" then "gone" else "tip-keys")
-	local mine = if usage and usage.id == t.id then usage else nil
+	local id = rows.row_key(t.id, t.splitChild)
+	local mine = if usage and usage.id == id then usage else nil
 	local path = if mine and mine.path then mine.path else t.path
 	ui.text("tip:path", path)
 	ui.classes("tip:path", if path == "" then "gone" else "tip-path")
@@ -165,7 +168,7 @@ local function shape_of(model: Model): string
 	for _, g in model.groups do
 		table.insert(parts, "g" .. g.id)
 		for _, t in g.tabs do
-			table.insert(parts, t.id)
+			table.insert(parts, rows.row_key(t.id, t.splitChild))
 		end
 	end
 	return table.concat(parts, ",")
@@ -234,35 +237,36 @@ local function fill(ui, model: Model)
 		for i, t in g.tabs do
 			unread = unread or shows_unread(t)
 			waiting = waiting or t.state == "waiting"
-			local key = "tab:" .. t.id
+			local id = rows.row_key(t.id, t.splitChild)
+			local key = "tab:" .. id
 			tabs[key] = { tab = t, group = g, index = i }
 			set_classes(
 				ui,
 				key,
 				"row" .. dot_classes(t) .. (if t.active then " active" else "")
 					.. (if t.color ~= "" then " tint c-" .. t.color else "")
-					.. (if t.sub then " sub" else "")
+					.. (if t.splitChild then " splitChild" else "")
 			)
-			ui.text("label:" .. t.id, t.label)
+			ui.text("label:" .. id, t.label)
 			local pr, ticket = t.prs[1], t.tickets[1]
-			set_classes(ui, "tk:" .. t.id, if ticket then "tk on" else "tk")
+			set_classes(ui, "tk:" .. id, if ticket then "tk on" else "tk")
 			if ticket then
 				local many = #t.tickets > 1
-				ui.text("tkn:" .. t.id, if many then #t.tickets .. " tickets" else "#" .. string.match(ticket.id, "%d+$"))
-				ui.attr("tk:" .. t.id, "aria-label", if many then #t.tickets .. " tickets"
+				ui.text("tkn:" .. id, if many then #t.tickets .. " tickets" else "#" .. string.match(ticket.id, "%d+$"))
+				ui.attr("tk:" .. id, "aria-label", if many then #t.tickets .. " tickets"
 					else (if pr then "Diff and ticket " else "Open ticket ") .. ticket.id)
 			end
-			ui.text("tkc:" .. t.id, if #t.tickets > 1 then tostring(#t.tickets) else "")
-			ui.text("prc:" .. t.id, if #t.prs > 1 then tostring(#t.prs) else "")
-			set_classes(ui, "pr:" .. t.id, if pr then "pr on s-" .. pr.state .. " b-" .. badge_of(t.prs) else "pr")
+			ui.text("tkc:" .. id, if #t.tickets > 1 then tostring(#t.tickets) else "")
+			ui.text("prc:" .. id, if #t.prs > 1 then tostring(#t.prs) else "")
+			set_classes(ui, "pr:" .. id, if pr then "pr on s-" .. pr.state .. " b-" .. badge_of(t.prs) else "pr")
 			if pr then
 				local many = #t.prs > 1
-				draw_pr(ui, "pri:" .. t.id, pr.state)
-				ui.text("prn:" .. t.id, if many then #t.prs .. " PRs" else "#" .. pr.number)
-				ui.attr("pr:" .. t.id, "aria-label", if many then #t.prs .. " pull requests"
+				draw_pr(ui, "pri:" .. id, pr.state)
+				ui.text("prn:" .. id, if many then #t.prs .. " PRs" else "#" .. pr.number)
+				ui.attr("pr:" .. id, "aria-label", if many then #t.prs .. " pull requests"
 					else "Open pull request " .. pr.number .. ", " .. pr.state .. (if pr.line ~= "" then ", " .. pr.line else ""))
 			end
-			set_classes(ui, "draft:" .. t.id, if t.draft then "draft on" else "draft")
+			set_classes(ui, "draft:" .. id, if t.draft then "draft on" else "draft")
 			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else "")
 				.. (if t.asleep then ", asleep" else "") .. (if t.draft then ", unsent draft" else ""))
 		end
@@ -330,7 +334,8 @@ local function build(ui, model: Model)
 		ui.bind("rows:" .. g.id, "drop")
 		ui.attr("rows:" .. g.id, "data-drop-accept", "tab:")
 		for _, t in g.tabs do
-			local key = "tab:" .. t.id
+			local id = rows.row_key(t.id, t.splitChild)
+			local key = "tab:" .. id
 			add(ui, key, "rows:" .. g.id, "button")
 			ui.bind(key, "click")
 			ui.bind(key, "contextmenu")
@@ -338,34 +343,34 @@ local function build(ui, model: Model)
 			ui.bind(key, "pointerleave")
 			ui.bind(key, "pointerdown")
 			ui.bind(key, "pointerup")
-			ui.drag(key, "tab:" .. t.id, { axis = "y" })
+			ui.drag(key, "tab:" .. id, { axis = "y" })
 			ui.bind(key, "drop") -- splits land on a row, tabs between rows
 			ui.attr(key, "data-drop-accept", "tern-pane:")
-			add(ui, "dot:" .. t.id, key, "span", "dot")
+			add(ui, "dot:" .. id, key, "span", "dot")
 			for i = 1, 3 do -- seen while it works
-				add(ui, "dot" .. i .. ":" .. t.id, "dot:" .. t.id, "i")
+				add(ui, "dot" .. i .. ":" .. id, "dot:" .. id, "i")
 			end
-			add(ui, "moon:" .. t.id, "dot:" .. t.id, "span", "moon")
-			ui.icon("moon:" .. t.id, "moon")
-			add(ui, "label:" .. t.id, key, "span", "label")
-			add(ui, "tk:" .. t.id, key, "span")
-			ui.attr("tk:" .. t.id, "role", "button")
-			add(ui, "tkh:" .. t.id, "tk:" .. t.id, "span", "tk-logo")
-			ui.svg("tkh:" .. t.id, LINEAR)
-			add(ui, "tkn:" .. t.id, "tk:" .. t.id, "span", "tk-name")
-			add(ui, "tkc:" .. t.id, "tk:" .. t.id, "span", "count")
-			add(ui, "pr:" .. t.id, key, "span")
-			ui.attr("pr:" .. t.id, "role", "button")
-			add(ui, "pri:" .. t.id, "pr:" .. t.id, "span", "pr-i")
-			add(ui, "prn:" .. t.id, "pr:" .. t.id, "span", "pr-name")
-			add(ui, "prb:" .. t.id, "pr:" .. t.id, "span", "pr-b")
-			add(ui, "prc:" .. t.id, "pr:" .. t.id, "span", "count")
-			add(ui, "draft:" .. t.id, key, "span")
-			ui.icon("draft:" .. t.id, "pen")
-			add(ui, "close:" .. t.id, key, "span", "act close")
-			ui.icon("close:" .. t.id, "x")
-			ui.attr("close:" .. t.id, "role", "button")
-			ui.attr("close:" .. t.id, "aria-label", "Close tab")
+			add(ui, "moon:" .. id, "dot:" .. id, "span", "moon")
+			ui.icon("moon:" .. id, "moon")
+			add(ui, "label:" .. id, key, "span", "label")
+			add(ui, "tk:" .. id, key, "span")
+			ui.attr("tk:" .. id, "role", "button")
+			add(ui, "tkh:" .. id, "tk:" .. id, "span", "tk-logo")
+			ui.svg("tkh:" .. id, LINEAR)
+			add(ui, "tkn:" .. id, "tk:" .. id, "span", "tk-name")
+			add(ui, "tkc:" .. id, "tk:" .. id, "span", "count")
+			add(ui, "pr:" .. id, key, "span")
+			ui.attr("pr:" .. id, "role", "button")
+			add(ui, "pri:" .. id, "pr:" .. id, "span", "pr-i")
+			add(ui, "prn:" .. id, "pr:" .. id, "span", "pr-name")
+			add(ui, "prb:" .. id, "pr:" .. id, "span", "pr-b")
+			add(ui, "prc:" .. id, "pr:" .. id, "span", "count")
+			add(ui, "draft:" .. id, key, "span")
+			ui.icon("draft:" .. id, "pen")
+			add(ui, "close:" .. id, key, "span", "act close")
+			ui.icon("close:" .. id, "x")
+			ui.attr("close:" .. id, "role", "button")
+			ui.attr("close:" .. id, "aria-label", "Close tab")
 		end
 	end
 end
@@ -894,8 +899,9 @@ local function menu_event(ui, ev)
 end
 
 local function ask_close(ui, key: string, row)
+	local id = rows.row_key(row.tab.id, row.tab.splitChild)
 	if not row.tab.running or row.group.locked then -- a locked session refuses with a toast
-		ui.send(key, "close", row.tab.id)
+		ui.send(key, "close", id)
 		return
 	end
 	ui.confirm(key, {
@@ -910,7 +916,7 @@ end
 local middle_down: string? = nil -- the row a middle press began on
 
 local function tab_event(ui, ev, row)
-	local id = row.tab.id
+	local id = rows.row_key(row.tab.id, row.tab.splitChild)
 	if ev.ev == "pointerenter" then
 		hide_tip(ui)
 		over = ev.key
@@ -982,7 +988,7 @@ function choose(ui, key: string, row, value: string)
 	elseif string.sub(choice, 1, 2) == "s:" then
 		ui.send(key, choice, row.group.id)
 	else
-		ui.send(key, choice, row.tab.id .. "\t" .. arg)
+		ui.send(key, choice, rows.row_key(row.tab.id, row.tab.splitChild) .. "\t" .. arg)
 	end
 end
 

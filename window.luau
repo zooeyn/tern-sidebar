@@ -2,11 +2,13 @@
 -- side.luau only draws the model it is given.
 
 local links = require("./links")
+local rows = require("./rows")
 
 local MOUNT = "chats"
 local POLL_MS = 1000
 
--- Tabs marked unread by hand, by tab id. Kept across reloads and restarts.
+-- Rows marked unread by hand, by row key: a tab's own row, and each split chat's row.
+-- Kept across reloads and restarts.
 local marked: { [string]: boolean } = tern.kv.get("marked") or {}
 -- Sessions folded in this panel, by session id. Tern's own list folds separately.
 local collapsed: { [string]: boolean } = tern.kv.get("collapsed") or {}
@@ -40,13 +42,40 @@ local hover_run = 0 -- goes up with every hover, so an older one's callbacks sto
 local usage: { id: string, cpu: string, memory: string, path: string? }? = nil
 local pids: { [number]: number | false } = {} -- a pane's program; false when it has none
 
-local function set_marked(tab: string | number, on: boolean)
-	local key = tostring(tab)
-	if (marked[key] == true) == on then
+local function set_marked(row: string, on: boolean)
+	if (marked[row] == true) == on then
 		return
 	end
-	marked[key] = if on then true else nil
+	marked[row] = if on then true else nil
 	tern.kv.set("marked", marked)
+end
+
+-- Drops every mark a tab owns, including the rows of its split chats.
+local function clear_tab_marks(tab: number)
+	local gone = {}
+	for key in marked do
+		if rows.parse_row_key(key) == tab then
+			table.insert(gone, key)
+		end
+	end
+	for _, key in gone do
+		set_marked(key, false)
+	end
+end
+
+-- Carries a tab's own mark and its split chat rows over to the tab's new id.
+local function move_tab_marks(from: number, to: number)
+	local moved = {}
+	for key in marked do
+		local tab, pane = rows.parse_row_key(key)
+		if tab == from then
+			table.insert(moved, { key = key, pane = pane })
+		end
+	end
+	for _, entry in moved do
+		set_marked(entry.key, false)
+		set_marked(rows.row_key(to, entry.pane), true)
+	end
 end
 
 local function label_of(tab): string
@@ -451,15 +480,16 @@ local function build(cx)
 				running = running or pane_info(p).running
 			end
 
-			local row = function(chat, info, label, path, keys, active, row_id, sub)
+			local row = function(chat, info, label, path, keys, active, pane: number?)
 				local prs, tickets = {}, {}
 				if chat then
 					prs, tickets = links.get(chat.pane)
 				end
+				local row_id = rows.row_key(tab.id, pane)
 				table.insert(group.tabs, {
-					id = row_id,
+					id = tostring(tab.id),
 					label = label,
-					color = if row_id == tostring(tab.id) then (tab.color or "") else "",
+					color = if pane == nil then (tab.color or "") else "",
 					state = info.state,
 					path = path,
 					keys = keys,
@@ -471,7 +501,7 @@ local function build(cx)
 					asleep = chat ~= nil and asleep[chat.pane] == true,
 					prs = prs,
 					tickets = tickets,
-					sub = sub == true,
+					splitChild = pane,
 				})
 			end
 
@@ -502,13 +532,12 @@ local function build(cx)
 				else (primary and primary.cwd) or tab.cwd or ""
 			row(base, t, label, short_path(path),
 				if group.current and tab.position <= 9 then "⌘" .. tab.position else "",
-				if base then base.pane == focused else primary ~= nil and primary.pane == focused, tostring(tab.id))
+				if base then base.pane == focused else primary ~= nil and primary.pane == focused)
 
 			-- One row for every other agent chat split into this tab.
 			for _, p in extra do
 				local pi = pane_info(p)
-				local row_id = tostring(tab.id) .. ":" .. tostring(p.pane)
-				row(p, pi, label_of(p) or "", short_path(p.cwd or tab.cwd or ""), "", p.pane == focused, row_id, true)
+				row(p, pi, label_of(p) or "", short_path(p.cwd or tab.cwd or ""), "", p.pane == focused, p.pane)
 			end
 		end
 	end
@@ -656,7 +685,10 @@ local function unhover(_cx, tab, row_id)
 end
 
 local function mark_read(cx, tab, row_id, pane_id)
-	set_marked(row_id or tostring(tab.id), false)
+	set_marked(row_id or rows.row_key(tab.id, pane_id), false)
+	if pane_id == nil then
+		clear_tab_marks(tab.id) -- a tab read by hand takes its split rows with it
+	end
 	for _, p in panes_of(cx, tab.id) do
 		if p.alert and (pane_id == nil or p.pane == pane_id) then
 			cx.session:clear_alert(p.pane)
@@ -1014,6 +1046,7 @@ local function close_tab(cx, tab, pane_id)
 		return
 	end
 	if pane_id then
+		set_marked(rows.row_key(tab.id, pane_id), false)
 		for _, p in panes_of(cx, tab.id) do
 			if p.pane == pane_id then
 				cx.layout:close(p.pane)
@@ -1022,6 +1055,7 @@ local function close_tab(cx, tab, pane_id)
 		end
 		return
 	end
+	clear_tab_marks(tab.id)
 	for _, p in panes_of(cx, tab.id) do
 		cx.layout:close(p.pane)
 	end
@@ -1043,10 +1077,7 @@ local function move_to_session(cx, tab, session): number?
 	end
 	cx.layout:name_tab(new, tab.name)
 	cx.layout:color_tab(new, tab.color)
-	if marked[tostring(tab.id)] then
-		set_marked(tab.id, false)
-		set_marked(new, true)
-	end
+	move_tab_marks(tab.id, new)
 	return new
 end
 
@@ -1085,11 +1116,11 @@ end
 
 local on_tab = {
 	open = function(cx, tab)
-		set_marked(tab.id, false)
+		set_marked(rows.row_key(tab.id, nil), false)
 		cx.layout:focus(tab.pane)
 	end,
 	unread = function(_cx, tab)
-		set_marked(tab.id, true)
+		set_marked(rows.row_key(tab.id, nil), true)
 	end,
 	read = mark_read,
 	rename = rename_tab,
@@ -1245,13 +1276,12 @@ tern.ui.mount(MOUNT, {
 			refresh(cx)
 			return
 		end
-		local id, pane_s, arg = string.match(ev.value, "^(%d+):?(%d*)\t?(.*)$")
-		local num = tonumber(id)
-		local pane_id = tonumber(pane_s)
+		local key, arg = string.match(ev.value, "^([^\t]*)\t?(.*)$")
+		local num, pane_id = rows.parse_row_key(key or "")
 		if not num then
 			return
 		end
-		local row_id = if pane_id then id .. ":" .. pane_s else id
+		local row_id = rows.row_key(num, pane_id)
 		if ev.ev == "hover" or ev.ev == "unhover" then
 			local tab = find(cx.session:tabs(), num)
 			if tab then
@@ -1316,10 +1346,10 @@ tern.on("focus", function(ev, cx)
 	if ev.tab ~= last_tab then
 		last_tab = ev.tab
 		visit(ev.tab)
-		set_marked(ev.tab, false)
+		set_marked(rows.row_key(ev.tab, nil), false)
 	end
 	if ev.pane then -- a split chat's row has its own mark
-		set_marked(tostring(ev.tab) .. ":" .. tostring(ev.pane), false)
+		set_marked(rows.row_key(ev.tab, ev.pane), false)
 	end
 	refresh(cx)
 end)

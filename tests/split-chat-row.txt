@@ -10,9 +10,8 @@ tab 1
 tab close
 rename "Solo"
 running "sleep 600"
-wait 1200
-expect-node ".rows > button.row:only-child"
 expect-node "button.row[aria-label='Solo, working']"
+expect-node ".rows > button.row:only-child"
 
 # A file block plus a split chat with the same name gives one row, showing the
 # chat's title and state; clicking it focuses the chat.
@@ -24,11 +23,22 @@ close
 block agent
 running "sleep 600"
 rename "sleep 600"
-wait 1200
-expect-node ".rows > button.row:nth-child(2):last-child"
-expect-node "button.row:nth-child(2)[aria-label='sleep 600, working']"
-expect-node "button.row:nth-child(2):not(.sub)"
-click "button.row:nth-child(2)"
+expect-node "button.row:not(.splitChild)[aria-label='sleep 600, working']"
+click "button.row:not(.splitChild)[aria-label='sleep 600, working']"
+expect-node ".tn-pane.on.agent"
+
+# A file block plus a split chat whose tab has another name still folds the chat
+# into the tab's row, which shows the chat's own name and state.
+new-blocks shell
+tab new
+file open /etc/hosts split
+focus left
+close
+block agent
+running "sleep 601"
+rename "Notes"
+expect-node "button.row:not(.splitChild)[aria-label='sleep 601, working']"
+click "button.row:not(.splitChild)[aria-label='sleep 601, working']"
 expect-node ".tn-pane.on.agent"
 
 # A browser pane beside a split chat keeps both rows: the browser's, and the
@@ -40,17 +50,34 @@ focus left
 close
 block agent
 rename "Village"
-running "sleep 600"
-wait 1200
-expect-node ".rows > button.row:nth-child(4):last-child"
-expect-node "button.row:nth-child(3)[aria-label='Village']"
-expect-node "button.row.sub:nth-child(4)[aria-label='sleep 600, working']"
+running "sleep 602"
+expect-node "button.row[aria-label='Village']"
+expect-node "button.row.splitChild[aria-label='sleep 602, working']"
 
 # Clicking the browser's row focuses the browser; clicking the indented chat's
 # row focuses the chat.
 click "button.row[aria-label='Village']"
 expect-node ".tn-pane.on.web"
 expect-node "button.row.active[aria-label='Village']"
-click "button.row.sub:nth-child(4)"
+click "button.row.splitChild[aria-label='sleep 602, working']"
 expect-node ".tn-pane.on.agent"
-expect-node "button.row.sub.active:nth-child(4)[aria-label='sleep 600, working']"
+expect-node "button.row.splitChild.active[aria-label='sleep 602, working']"
+
+# Two chat splits in one tab: one matching the browser tab's name folds into its
+# row, and the other gets its own indented row.
+new-blocks shell
+tab new
+browser open "http://127.0.0.1:4445/"
+focus left
+close
+block agent
+running "Gallery"
+block agent
+running "sleep 603"
+rename "Gallery"
+expect-node "button.row:not(.splitChild)[aria-label='Gallery, working']"
+expect-node "button.row.splitChild[aria-label='sleep 603, working']"
+click "button.row:not(.splitChild)[aria-label='Gallery, working']"
+expect-node "button.row:not(.splitChild).active[aria-label='Gallery, working']"
+click "button.row.splitChild[aria-label='sleep 603, working']"
+expect-node "button.row.splitChild.active[aria-label='sleep 603, working']"
